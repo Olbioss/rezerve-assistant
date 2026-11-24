@@ -61,6 +61,10 @@ def configure(settings: Settings, app: FastAPI) -> bool:
         metrics=False,
         additional_span_processors=[BatchSpanProcessor(exporter)],
         scrubbing=logfire.ScrubbingOptions(callback=_keep_langfuse_keys),
+        # Cloud Run's front end adds a traceparent to every request and samples
+        # few: followed, a request it left unsampled would record no span at
+        # all, and a sampled one would hang under a span Langfuse never gets.
+        distributed_tracing=False,
     )
     logfire.instrument_pydantic_ai(include_content=settings.trace_content)
     logfire.instrument_fastapi(app, excluded_urls=UNTRACED, request_attributes_mapper=_no_arguments)

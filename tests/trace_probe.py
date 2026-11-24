@@ -30,6 +30,11 @@ CUSTOMER_TEXT = "Merhaba, ben Elif Kaya"
 VISITOR_ID = "0b9a6a3c-5c8e-4c1e-9d6e-2f1f5b7c9a10"
 # What Langfuse groups a turn's trace by.
 CONVERSATION = "7"
+# The trace context Google's front end adds to every request Cloud Run gets:
+# its trace, its span, and whether Google samples it (01) or not (00).
+GOOGLE_TRACE = "4bf92f3577b34da6a3ce929d0e0e4736"
+SAMPLED_BY_GOOGLE = f"00-{GOOGLE_TRACE}-00f067aa0ba902b7-01"
+UNSAMPLED_BY_GOOGLE = f"00-{GOOGLE_TRACE}-00f067aa0ba902b7-00"
 
 exported: list[ReadableSpan] = []
 
@@ -46,8 +51,8 @@ class KeptExporter(SpanExporter):
 
 
 async def requests(settings: Settings) -> None:
-    """A customer's Telegram message, and the widget's preflight, post and poll,
-    as they arrive."""
+    """A customer's Telegram message, a Cloud Tasks callback, and the widget's
+    preflight, post and poll, each with the trace context Google adds."""
     app = create_app(settings, model=TestModel())
     async with app.router.lifespan_context(app):
         # Both fail at the database, once their arguments are read.
@@ -65,7 +70,15 @@ async def requests(settings: Settings) -> None:
             await client.post(
                 "/telegram/webhook",
                 json=update,
-                headers={"X-Telegram-Bot-Api-Secret-Token": "webhook-secret"},
+                headers={
+                    "X-Telegram-Bot-Api-Secret-Token": "webhook-secret",
+                    "traceparent": SAMPLED_BY_GOOGLE,
+                },
+            )
+            # Refused for its missing token, after its span has started.
+            await client.post(
+                f"/internal/turn/{CONVERSATION}",
+                headers={"traceparent": UNSAMPLED_BY_GOOGLE},
             )
             preflight = {
                 "Origin": "http://localhost:3000",
@@ -113,7 +126,15 @@ def main() -> None:
         asyncio.run(requests(settings))
     turn()
     asyncio.run(flush(settings))
-    spans = [{"name": span.name, "attributes": dict(span.attributes or {})} for span in exported]
+    spans = [
+        {
+            "name": span.name,
+            "attributes": dict(span.attributes or {}),
+            "trace": f"{span.context.trace_id:032x}" if span.context else None,
+            "parent": f"{span.parent.span_id:016x}" if span.parent else None,
+        }
+        for span in exported
+    ]
     print(json.dumps(spans, default=str, ensure_ascii=False))
 
 

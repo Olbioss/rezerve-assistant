@@ -66,3 +66,25 @@ def test_the_conversation_reaches_langfuse_as_the_traces_session(
     sessions = {span["name"]: span["attributes"].get("langfuse.session.id") for span in exported}
     assert sessions["turn"] == trace_probe.CONVERSATION
     assert sessions["model call"] == trace_probe.CONVERSATION
+
+
+def requests(exported: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [span for span in exported if span["name"].split(" ")[0] in {"GET", "POST", "OPTIONS"}]
+
+
+def test_a_request_google_does_not_sample_is_traced_all_the_same(
+    exported: list[dict[str, Any]],
+) -> None:
+    # Cloud Run's front end adds a traceparent to every request, and samples
+    # few: a span under an unsampled parent is never recorded. Followed, it
+    # left one turn of dozens in Langfuse on 18-22 Nov 2026.
+    assert any("/internal/turn" in span["name"] for span in requests(exported))
+
+
+def test_each_request_starts_a_trace_of_its_own(exported: list[dict[str, Any]]) -> None:
+    # Google's span never reaches Langfuse: a request under it would be a
+    # trace with no root, so with no name and no session.
+    assert len(requests(exported)) >= 2
+    assert [span["name"] for span in requests(exported) if span["parent"] is not None] == []
+    assert all(span["trace"] != trace_probe.GOOGLE_TRACE for span in exported)
+    assert [span["name"] for span in exported if "propagated trace context" in span["name"]] == []
